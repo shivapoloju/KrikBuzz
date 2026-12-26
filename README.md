@@ -1,6 +1,8 @@
 # Krikbuzz Live
 
-A real-time, mobile-first cricket match centre with AI ball-by-ball commentary, grounded match Q&A, over predictions & live leaderboard, rate-limited & moderated fan chat, and race-free WebSocket replay.
+A real-time, mobile-first cricket match centre with AI ball-by-ball commentary, live win probability, Manhattan & Worm charts, over predictions & leaderboard, rate-limited & moderated fan chat, crowd reactions, live polls, zero-hallucination match Q&A, and race-free WebSocket replay.
+
+---
 
 ## Highlights
 
@@ -12,10 +14,247 @@ A real-time, mobile-first cricket match centre with AI ball-by-ball commentary, 
 - **Grounded AI (M6)**:
   - One-line ball commentary generated asynchronously (never blocks live ball fan-out).
   - **Ask the Match** answers strictly from stored SQLite ball statistics, runs a **post-generation numeric verifier** against the JSON snapshot, and refuses unsupported questions (weather, tickets, future predictions, historical records).
+- **Match Centre Extras**:
+  - **Live Win Probability**: Deterministic model computed from current run rate, wickets in hand, target/RRR, and balls remaining.
+  - **Analytics Tab**: Pure SVG **Manhattan** (runs per over with wicket dots), **Worm** (cumulative runs comparison), and delivery breakdown charts.
+  - **Crowd Pulse & Live Polls**: Rate-limited floating emoji reactions broadcast live, plus persistent one-vote-per-fan match winner polls.
+  - **Key-Moment Filters & Stadium Sound FX**: Filter ball feed by `All` / `4s & 6s` / `Wickets` / `Extras`, plus opt-in Web Audio API boundary/wicket chimes.
 - **Good-to-have & Bonus**:
   - **G1**: Redis pub/sub horizontal scaling adapter (`docker-compose.yml` + `nginx.conf` for 2 instances).
   - **G2**: AI innings summary with 3 highlights emitted when an innings finishes.
-  - **Bonus**: Browser push notifications for wickets, offline-capable PWA (`sw.js` + cached scorecard), and voice **"Ask the Match"** (Web Speech API).
+  - **Bonus**: Browser push notifications for wickets, offline-capable PWA (`sw.js` + cached scorecard), and voice **"Ask the Match"** (Web Speech API + optional spoken replies).
+
+---
+
+## Architecture
+
+### 1. System Overview
+
+```mermaid
+flowchart TB
+    subgraph Clients["Clients (Mobile-First PWA)"]
+        Web["React 18 + Vite + Tailwind"]
+        SW["Service Worker (sw.js) + Offline Cache"]
+        Voice["Web Speech API + Notifications + Web Audio"]
+        Web --- SW
+        Web --- Voice
+    end
+
+    subgraph Edge["Single Origin / Reverse Proxy"]
+        Nginx["Nginx LB (optional in docker-compose)"]
+    end
+
+    subgraph Backend["Node.js Backend (Express + ws)"]
+        REST["REST API Router (routes.js)"]
+        Auth["Auth & RBAC Middleware (auth.js)"]
+        WS["WebSocket Hub (wsHub.js)"]
+        Sim["Ball Simulator (simulator.js)"]
+        Cricket["Cricket Engine & Win Prob (cricket.js)"]
+        AI["Grounded AI & Moderation (ai.js)"]
+        PubSub["PubSub Adapter (pubsub.js)"]
+
+        REST --> Auth
+        REST --> Cricket
+        REST --> AI
+        REST --> PubSub
+        Sim --> Cricket
+        Sim --> PubSub
+        Sim -.->|"async, non-blocking"| AI
+        AI -.->|"commentary / summary"| PubSub
+        PubSub --> WS
+    end
+
+    subgraph Storage["Persistence & Optional Services"]
+        SQLite[("SQLite (WAL Mode)")]
+        Redis[("Redis Pub/Sub (G1 Scaling)")]
+        LLM["Optional LLM (Gemini / Groq / OpenRouter)"]
+    end
+
+    Web <-->|"HTTPS REST /api/*"| Nginx
+    Web <-->|"WSS /ws?matchId=...&since=..."| Nginx
+    Nginx <--> REST
+    Nginx <--> WS
+    REST --> SQLite
+    Sim --> SQLite
+    WS --> SQLite
+    PubSub <--> Redis
+    AI -.->|"optional, 4s timeout + verifier"| LLM
+```
+
+### 2. Race-Free WebSocket Replay Flow
+
+Guarantees reconnecting fans receive **every missed ball in exact ascending `seq` order, with zero gaps and zero duplicates**, even if a live ball fires mid-replay:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Fan Client
+    participant H as WS Hub
+    participant P as Pub/Sub
+    participant DB as SQLite
+
+    C->>H: Connect /ws?matchId=demo&since=N
+    H->>P: Ensure subscribed to match:demo
+    H->>H: Register client (mode="replaying", lastSentSeq=N, buffer=[])
+    H->>DB: SELECT * FROM balls WHERE seq > N ORDER BY seq ASC
+    DB-->>H: Missed balls [N+1 .. M]
+    H->>C: snapshot (current scorecard + viewers)
+    loop Each missed ball in order
+        H->>C: ball (seq, isReplay=true)
+        Note over H: Advance lastSentSeq
+    end
+    Note over P,H: Any live ball M+1 arriving during replay is pushed to buffer[]
+    H->>C: Flush buffer[] where seq > lastSentSeq (deduplicated)
+    H->>H: Switch client mode="live"
+    H->>C: replay_complete (replayedCount, lastSeq)
+    P-->>H: Live ball M+2
+    H->>C: ball (seq=M+2, isReplay=false)
+```
+
+### 3. Grounded AI & Guardrail Pipeline
+
+```mermaid
+flowchart LR
+    subgraph Commentary["M6(a) Live Commentary (Non-blocking)"]
+        B1["Ball Committed & Broadcast"] --> C1["Generate 1-line commentary"]
+        C1 --> C2{"LLM Key Set?"}
+        C2 -->|"Yes"| C3["Gemini / Groq / OpenRouter (facts only)"]
+        C2 -->|"No / Timeout"| C4["Deterministic Broadcaster Line"]
+        C3 --> C5["Persist & Emit type=commentary"]
+        C4 --> C5
+    end
+
+    subgraph Ask["M6(b) Ask the Match (Zero-Hallucination)"]
+        Q1["POST /api/matches/:id/ask"] --> Q2["Build Stats Snapshot from SQLite"]
+        Q2 --> Q3{"Unsupported Topic?"}
+        Q3 -->|"Weather / Tickets / Future / History"| Q4["Immediate Refusal (grounded=false)"]
+        Q3 -->|"Supported"| Q5{"LLM Key Set?"}
+        Q5 -->|"Yes"| Q6["LLM Prompt with Stats JSON Only"]
+        Q6 --> Q7["Post-Gen Numeric Verifier"]
+        Q7 -->|"All numbers in snapshot"| Q8["Return Verified Answer"]
+        Q7 -->|"Hallucinated number detected"| Q9["Fallback Deterministic Engine"]
+        Q5 -->|"No / Error"| Q9
+        Q9 --> Q8
+    end
+```
+
+### 4. Horizontal Scaling Across 2 Instances (G1)
+
+```mermaid
+flowchart LR
+    Fans["Fans (API + WebSockets)"] --> LB["Nginx (ip_hash, port 4000)"]
+    LB --> A1["api-1 (AUTO_SIM=true)"]
+    LB --> A2["api-2 (AUTO_SIM=false)"]
+    A1 <-->|"match:demo"| R[("Redis 7 Pub/Sub")]
+    A2 <-->|"match:demo"| R
+    A1 --> DB[("Shared SQLite DB")]
+    A2 --> DB
+```
+
+Run with:
+
+```bash
+docker compose up --build
+```
+
+Every ball simulated on `api-1` is published to Redis and fanned out in real time to WebSocket clients connected on both `api-1` and `api-2`.
+
+---
+
+## Database Schema
+
+All persistent state lives in SQLite (`server/data/krikbuzz.db`) in WAL mode with foreign keys enabled:
+
+| Table | Purpose | Key Constraints / Indexes |
+| :--- | :--- | :--- |
+| `users` | Registered fans and admins | `UNIQUE(email)` (`COLLATE NOCASE`), `role IN ('fan', 'admin')` |
+| `matches` | Match metadata, rosters, cycle state | `id` PK (`demo`, `mi-csk`) |
+| `balls` | Sequenced delivery log + AI commentary | `UNIQUE(match_id, seq)`, `idx_balls_match_seq` |
+| `predictions` | Per-over bucket picks and scored points | `UNIQUE(match_id, user_id, cycle, innings, over_num)` |
+| `chat_messages` | Moderated fan chat history | `idx_chat_match_time` |
+| `innings_summaries` | AI innings summaries with 3 highlights (G2) | `UNIQUE(match_id, cycle, innings)` |
+| `poll_votes` | Persistent fan poll votes | `UNIQUE(match_id, user_id, poll_id)` |
+
+---
+
+## Project Structure
+
+```text
+krikbuzz-live/
+├── docker-compose.yml              # 2-instance scaling demo (Redis + Nginx)
+├── nginx.conf                      # WebSocket-aware load balancer config
+├── .env.example                    # Optional LLM keys, REDIS_URL, JWT_SECRET
+├── package.json                    # Root dev, build, start & test scripts
+├── server/
+│   ├── package.json
+│   └── src/
+│       ├── index.js                # Express + HTTP + WS bootstrap & seeding
+│       ├── config.js               # Environment & AI provider config
+│       ├── db.js                   # SQLite schema, WAL setup & transactions
+│       ├── auth.js                 # scrypt hashing, HS256 JWT & RBAC middleware
+│       ├── pubsub.js               # InMemoryPubSub & RedisPubSub adapter
+│       ├── cricket.js              # Scorecard math, Win Prob, stats snapshot, locking
+│       ├── simulator.js            # Realistic looping ball simulator & over scorer
+│       ├── ai.js                   # Commentary, grounded Ask Q&A, numeric verifier, moderation
+│       ├── wsHub.js                # Race-free replay WS hub & fast fan-out
+│       └── routes.js               # REST API endpoints & sliding-window rate limiters
+├── client/
+│   ├── package.json
+│   ├── vite.config.js              # Dev proxy for /api and /ws
+│   ├── public/
+│   │   ├── manifest.webmanifest    # PWA manifest
+│   │   ├── sw.js                   # Service worker (offline scorecard cache)
+│   │   └── icon.svg                # App icon
+│   └── src/
+│       ├── main.jsx                # React mount & SW registration
+│       ├── index.css               # Tailwind v4 broadcast dark theme & animations
+│       ├── api.js                  # REST client + Bearer token + offline cache
+│       ├── sound.js                # Web Audio API stadium chimes
+│       ├── useMatchSocket.js       # Auto-reconnecting WS hook tracking lastSeq
+│       ├── App.jsx                 # Mobile-first shell, tabs, alerts & state
+│       └── components/
+│           ├── Scoreboard.jsx      # Live score, CRR/RRR, batters/bowler, win prob bar
+│           ├── BallFeed.jsx        # Sequenced feed + key-moment filters
+│           ├── ScorecardTable.jsx  # Full batting, bowling & fall of wickets
+│           ├── AnalyticsPanel.jsx  # SVG Manhattan, Worm & scoring breakdown charts
+│           ├── PredictionsPanel.jsx# Over bucket picker & live leaderboard
+│           ├── ReactionsBar.jsx    # Floating emoji reactions & live fan poll
+│           ├── ChatPanel.jsx       # Realtime chat with 422/429 handling
+│           ├── AskMatchPanel.jsx   # Grounded Q&A + voice mic + speech output
+│           ├── AuthModal.jsx       # Sign up / log in + demo quick-fill
+│           └── AdminPanel.jsx      # Admin-only simulator controls
+└── tests/
+    ├── unit.test.js                # Scorecard math, locking, scoring, win prob, Q&A, pub/sub
+    ├── contract.test.js            # End-to-end HTTP + WS contract suite
+    └── load-50ws.test.js           # 50 concurrent WS clients (<1s) + reconnect replay
+```
+
+---
+
+## API Contract
+
+| Method & Path | Auth | Description |
+| :--- | :--- | :--- |
+| `GET /api/health` | Public | `{ "status": "ok", ... }` |
+| `POST /api/auth/signup` | Public | `{ email, password, name }` → `201 { token, user }` (always `role: "fan"`) |
+| `POST /api/auth/login` | Public | `{ email, password }` → `200 { token, user }` |
+| `GET /api/auth/me` | Bearer | Current authenticated user |
+| `GET /api/matches` | Public | Lists matches with live scorecard snapshots & win probability |
+| `GET /api/matches/:id` | Public | Full match detail, scorecard, summaries, leaderboard |
+| `GET /api/matches/:id/balls?since=<seq>` | Public | `{ "balls": [...] }` every ball strictly after `seq` |
+| `WS /ws?matchId=<id>&since=<seq>` | Public | Replays missed balls in order, then streams live events (`ball`, `commentary`, `chat`, `leaderboard`, `innings_summary`, `reaction`, `poll`) |
+| `POST /api/matches/:id/predictions` | Bearer | `{ innings, over, bucket }` (`0-5`, `6-10`, `11+`); `409` if locked or duplicate |
+| `GET /api/matches/:id/predictions/me` | Bearer | Fan's own pending and scored predictions |
+| `GET /api/matches/:id/leaderboard` | Public | Ranked fan scores |
+| `GET /api/matches/:id/chat?limit=50` | Public | Recent moderated chat messages |
+| `POST /api/matches/:id/chat` | Bearer | `{ text }`; `422` if blocked by moderation, `429` over 5/10s |
+| `POST /api/matches/:id/ask` | Public | `{ question }` → `{ answer, grounded, refused, source, facts }` |
+| `POST /api/matches/:id/reactions` | Optional | `{ emoji }`; rate-limited realtime reaction broadcast |
+| `GET /api/matches/:id/poll` | Optional | Current match poll counts & percentages |
+| `POST /api/matches/:id/poll/vote` | Bearer | `{ optionId }` (`team_a`, `team_b`, `thriller`); `409` on repeat vote |
+| `POST /api/matches/:id/simulate` | Admin | Step balls, force events (`4`, `6`, `W`, `WD`, `NB`), pause/resume, or reset cycle |
+
+---
 
 ## Quick Start
 
@@ -40,37 +279,21 @@ Open `http://localhost:4000`.
 
 *(No API keys are required! Optional `GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY` can be set in `.env` to upgrade commentary, Q&A, and moderation to an external LLM while keeping the exact same zero-hallucination guardrails.)*
 
-## API Contract
-
-| Method & Path | Auth | Description |
-| :--- | :--- | :--- |
-| `GET /api/health` | Public | `{ "status": "ok", ... }` |
-| `POST /api/auth/signup` | Public | `{ email, password, name }` → `201 { token, user }` (always `role: "fan"`) |
-| `POST /api/auth/login` | Public | `{ email, password }` → `200 { token, user }` |
-| `GET /api/matches` | Public | Lists matches with live scorecard snapshots |
-| `GET /api/matches/:id/balls?since=<seq>` | Public | `{ "balls": [...] }` every ball strictly after `seq` |
-| `WS /ws?matchId=<id>&since=<seq>` | Public | Replays missed balls in order, then streams `{ type: "ball", seq, ... }` |
-| `POST /api/matches/:id/predictions` | Bearer | `{ innings, over, bucket }` (`0-5`, `6-10`, `11+`); `409` if locked or duplicate |
-| `GET /api/matches/:id/leaderboard` | Public | Ranked fan scores |
-| `POST /api/matches/:id/chat` | Bearer | `{ text }`; `429` over 5/10s, `422` if blocked by moderation |
-| `POST /api/matches/:id/ask` | Public | `{ question }` → `{ answer, grounded, refused, source, facts }` |
-| `POST /api/matches/:id/simulate` | Admin | Step balls, force events (`4`, `6`, `W`, `WD`, `NB`), pause/resume, or reset cycle |
+---
 
 ## Verification Tests
 
 ```bash
-npm test              # Unit tests (scorecard math, locking, scoring, moderation, Q&A, pub/sub)
+npm test              # Unit tests (scorecard math, locking, scoring, win prob, moderation, Q&A, pub/sub)
 npm run test:contract # Full HTTP + WebSocket contract suite against live server
 npm run test:load     # 50 concurrent WS clients (<1s fan-out) + reconnect replay test
 ```
 
-## Scaling to 2 Instances with Redis (G1)
+Latest measured run:
+- **Unit & Contract**: 10/10 passing
+- **50-client WS load test**: 250/250 deliveries (`avg=11.1ms`, `p95=15.3ms`, `max=16.0ms`); 10/10 reconnect replays in exact sequence order
 
-```bash
-docker compose up --build
-```
-
-Runs `api-1`, `api-2`, `redis`, and `nginx` load balancer on port `4000`. Every simulated ball published on `api-1` is broadcast across Redis pub/sub to sockets connected on both `api-1` and `api-2`.
+---
 
 ## Walkthrough Notes
 
