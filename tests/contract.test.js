@@ -195,6 +195,39 @@ test('Full HTTP + WebSocket contract suite', async (t) => {
   assert.equal(askRefuse.data.grounded, false);
   assert.equal(askRefuse.data.refused, true);
 
+  // 7b. Live Reactions & Poll voting (one vote per user)
+  const reactOk = await reqJson(srv.baseUrl, '/api/matches/demo/reactions', {
+    method: 'POST',
+    token: fanToken,
+    body: { emoji: '🔥' },
+  });
+  assert.equal(reactOk.status, 201);
+  const reactBad = await reqJson(srv.baseUrl, '/api/matches/demo/reactions', {
+    method: 'POST',
+    body: { emoji: 'hack' },
+  });
+  assert.equal(reactBad.status, 400);
+
+  const pollInit = await reqJson(srv.baseUrl, '/api/matches/demo/poll');
+  assert.equal(pollInit.status, 200);
+  assert.equal(pollInit.data.poll.totalVotes, 0);
+
+  const voteOk = await reqJson(srv.baseUrl, '/api/matches/demo/poll/vote', {
+    method: 'POST',
+    token: fanToken,
+    body: { optionId: 'team_a' },
+  });
+  assert.equal(voteOk.status, 201);
+  assert.equal(voteOk.data.poll.totalVotes, 1);
+  assert.equal(voteOk.data.poll.myVote, 'team_a');
+
+  const voteDup = await reqJson(srv.baseUrl, '/api/matches/demo/poll/vote', {
+    method: 'POST',
+    token: fanToken,
+    body: { optionId: 'team_b' },
+  });
+  assert.equal(voteDup.status, 409);
+
   // 8. WebSocket replay + live order test
   const replayFrom = initialSeq - 2;
   const ws = new WebSocket(`${srv.wsUrl}/ws?matchId=demo&since=${replayFrom}`);

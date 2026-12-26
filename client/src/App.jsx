@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  BarChart3,
   Bell,
   BellOff,
   ClipboardList,
@@ -10,15 +11,20 @@ import {
   Sparkles,
   Target,
   User,
+  Volume2,
+  VolumeX,
   WifiOff,
   RefreshCw,
 } from 'lucide-react';
 import { api, cacheMatchData, getCachedMatchData, getStoredAuth, setStoredAuth } from './api.js';
 import { useMatchSocket } from './useMatchSocket.js';
+import { playBallSound, unlockAudio } from './sound.js';
 import Scoreboard from './components/Scoreboard.jsx';
 import BallFeed from './components/BallFeed.jsx';
 import ScorecardTable from './components/ScorecardTable.jsx';
+import AnalyticsPanel from './components/AnalyticsPanel.jsx';
 import PredictionsPanel from './components/PredictionsPanel.jsx';
+import ReactionsBar from './components/ReactionsBar.jsx';
 import ChatPanel from './components/ChatPanel.jsx';
 import AskMatchPanel from './components/AskMatchPanel.jsx';
 import AuthModal from './components/AuthModal.jsx';
@@ -27,6 +33,7 @@ import AdminPanel from './components/AdminPanel.jsx';
 const MOBILE_TABS = [
   { id: 'feed', label: 'Feed', icon: Radio },
   { id: 'scorecard', label: 'Score', icon: ClipboardList },
+  { id: 'charts', label: 'Charts', icon: BarChart3 },
   { id: 'predict', label: 'Predict', icon: Target },
   { id: 'chat', label: 'Chat', icon: MessageSquare },
   { id: 'ask', label: 'Ask AI', icon: Sparkles },
@@ -35,7 +42,8 @@ const MOBILE_TABS = [
 const DESKTOP_TABS = [
   { id: 'feed', label: 'Live Feed', icon: Radio },
   { id: 'scorecard', label: 'Scorecard', icon: ClipboardList },
-  { id: 'predict', label: 'Predictions & Board', icon: Target },
+  { id: 'charts', label: 'Charts', icon: BarChart3 },
+  { id: 'predict', label: 'Predict & Board', icon: Target },
   { id: 'ask', label: 'Ask the Match', icon: Sparkles },
 ];
 
@@ -60,6 +68,9 @@ export default function App() {
   const [cacheSavedAt, setCacheSavedAt] = useState(null);
 
   const [wicketAlerts, setWicketAlerts] = useState(false);
+  const [soundFx, setSoundFx] = useState(false);
+  const [poll, setPoll] = useState(null);
+  const [floatingReactions, setFloatingReactions] = useState([]);
   const [toast, setToast] = useState(null);
 
   const showToast = useCallback((text, tone = 'info') => {
@@ -85,10 +96,11 @@ export default function App() {
     setLoading(true);
     setError('');
     try {
-      const [listRes, detailRes, chatRes] = await Promise.all([
+      const [listRes, detailRes, chatRes, pollRes] = await Promise.all([
         api.listMatches(),
         api.getMatch(id),
         api.getChat(id, 60),
+        api.getPoll(id, currentToken).catch(() => ({ poll: null })),
       ]);
       setMatches(listRes.matches || []);
       setActiveMatch(detailRes.match);
@@ -96,6 +108,7 @@ export default function App() {
       setInningsSummaries(detailRes.inningsSummaries || []);
       setLeaderboard(detailRes.leaderboard || []);
       setChatMessages(chatRes.messages || []);
+      if (pollRes?.poll) setPoll(pollRes.poll);
       setUsingCache(false);
       setCacheSavedAt(null);
 
@@ -183,6 +196,9 @@ export default function App() {
         return merged.sort((a, b) => b.seq - a.seq).slice(0, 60);
       });
       if (nextScorecard) setScorecard(nextScorecard);
+      if (!isReplay && soundFx) {
+        playBallSound(ball);
+      }
       if (!isReplay && ball.isWicket) {
         notifyWicket(ball, nextScorecard);
       }
@@ -223,6 +239,18 @@ export default function App() {
     },
     onViewers: (count) => {
       if (typeof count === 'number') setViewers(count);
+    },
+    onReaction: (reaction) => {
+      setFloatingReactions((prev) => [...prev.slice(-7), reaction]);
+      setTimeout(() => {
+        setFloatingReactions((prev) => prev.filter((r) => r.id !== reaction.id));
+      }, 2500);
+    },
+    onPoll: (updated) => {
+      setPoll((prev) => ({
+        ...updated,
+        myVote: prev?.pollId === updated.pollId ? prev.myVote : null,
+      }));
     },
   });
 
@@ -310,6 +338,24 @@ export default function App() {
               <span className={`h-1.5 w-1.5 rounded-full ${connectionBadge.dot}`} />
               {connectionBadge.label}
             </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!soundFx) unlockAudio();
+                setSoundFx((v) => !v);
+                showToast(!soundFx ? 'Stadium sound FX enabled!' : 'Sound FX muted.', 'info');
+              }}
+              aria-label={soundFx ? 'Mute sound effects' : 'Enable sound effects'}
+              title="Stadium sound FX for 4s, 6s & wickets"
+              className={`rounded-xl border p-2 transition-colors ${
+                soundFx
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {soundFx ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            </button>
 
             <button
               type="button"
@@ -464,6 +510,7 @@ export default function App() {
                   <BallFeed balls={balls} replayedCount={replayedCount} />
                 )}
                 {activeTab === 'scorecard' && <ScorecardTable scorecard={scorecard} />}
+                {activeTab === 'charts' && <AnalyticsPanel scorecard={scorecard} match={activeMatch} />}
                 {activeTab === 'predict' && (
                   <PredictionsPanel
                     matchId={matchId}
@@ -481,7 +528,16 @@ export default function App() {
                 {activeTab === 'ask' && <AskMatchPanel matchId={matchId} token={auth.token} />}
                 {/* Mobile-only chat view */}
                 {activeTab === 'chat' && (
-                  <div className="lg:hidden">
+                  <div className="lg:hidden space-y-3">
+                    <ReactionsBar
+                      matchId={matchId}
+                      token={auth.token}
+                      user={auth.user}
+                      floatingReactions={floatingReactions}
+                      poll={poll}
+                      onPollUpdate={setPoll}
+                      onOpenAuth={() => setAuthOpen(true)}
+                    />
                     <ChatPanel
                       matchId={matchId}
                       messages={chatMessages}
@@ -495,8 +551,17 @@ export default function App() {
             )}
           </div>
 
-          {/* Desktop sticky live chat */}
-          <aside className="hidden lg:block lg:col-span-4 lg:sticky lg:top-[72px]">
+          {/* Desktop sticky live chat + crowd pulse & poll */}
+          <aside className="hidden lg:block lg:col-span-4 lg:sticky lg:top-[72px] space-y-3">
+            <ReactionsBar
+              matchId={matchId}
+              token={auth.token}
+              user={auth.user}
+              floatingReactions={floatingReactions}
+              poll={poll}
+              onPollUpdate={setPoll}
+              onOpenAuth={() => setAuthOpen(true)}
+            />
             <ChatPanel
               matchId={matchId}
               messages={chatMessages}
@@ -513,7 +578,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-slate-800/90 bg-[#090e1a]/95 backdrop-blur-md pb-safe"
       >
-        <div className="grid grid-cols-5 px-1 pt-1.5 pb-1">
+        <div className="grid grid-cols-6 px-1 pt-1.5 pb-1">
           {MOBILE_TABS.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;

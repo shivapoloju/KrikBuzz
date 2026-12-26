@@ -210,6 +210,41 @@ export default function Scoreboard({ match, scorecard, inningsSummaries, viewers
           </div>
         )}
 
+        {/* Live Win Probability Bar (deterministic model from scorecard state) */}
+        {scorecard.winProbability && (
+          <div className="mt-3.5 pt-3 border-t border-slate-800/70">
+            <div className="flex items-center justify-between text-[11px] mb-1.5 tabular-nums">
+              <span className="font-semibold text-slate-200">
+                {match?.teamAShort || scorecard.winProbability.teamA}{' '}
+                <strong className="text-sky-300">{scorecard.winProbability.teamAPct}%</strong>
+              </span>
+              <span className="text-[10px] uppercase tracking-wider text-slate-500">
+                Live Win Probability
+              </span>
+              <span className="font-semibold text-slate-200">
+                <strong className="text-amber-300">{scorecard.winProbability.teamBPct}%</strong>{' '}
+                {match?.teamBShort || scorecard.winProbability.teamB}
+              </span>
+            </div>
+            <div className="h-2 w-full rounded-full overflow-hidden flex bg-slate-800/90">
+              <div
+                style={{
+                  width: `${scorecard.winProbability.teamAPct}%`,
+                  backgroundColor: match?.teamAColor || '#2563eb',
+                }}
+                className="h-full transition-all duration-700 ease-out"
+              />
+              <div
+                style={{
+                  width: `${scorecard.winProbability.teamBPct}%`,
+                  backgroundColor: match?.teamBColor || '#eab308',
+                }}
+                className="h-full transition-all duration-700 ease-out"
+              />
+            </div>
+          </div>
+        )}
+
         {/* G2: Innings summary highlight banner */}
         {inningsSummaries?.length > 0 && (
           <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3">

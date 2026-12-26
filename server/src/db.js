@@ -125,6 +125,18 @@ export function openDatabase(dbPath = config.dbPath) {
       created_at INTEGER NOT NULL,
       UNIQUE(match_id, cycle, innings)
     );
+
+    CREATE TABLE IF NOT EXISTS poll_votes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      match_id TEXT NOT NULL REFERENCES matches(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      poll_id TEXT NOT NULL,
+      option_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      UNIQUE(match_id, user_id, poll_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_poll_votes_lookup ON poll_votes(match_id, poll_id);
   `);
 
   return db;

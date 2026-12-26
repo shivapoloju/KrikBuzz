@@ -7,6 +7,7 @@ import {
   calcRunRate,
   bucketForRuns,
   scorePrediction,
+  computeWinProbability,
   buildInningsStats,
   DEMO_ROSTER,
   computeNextBattingState,
@@ -230,4 +231,22 @@ test('RedisPubSub adapter fans out across 2 simulated server instances', async (
   assert.equal(receivedByB[0].seq, 42);
   await instanceA.close();
   await instanceB.close();
+});
+
+test('computeWinProbability sums to 100% and reflects chase pressure', () => {
+  const easy = computeWinProbability(
+    { status: 'live', currentInnings: 2, battingTeam: 'Australia', bowlingTeam: 'India', runsNeeded: 6, ballsRemaining: 24, wickets: 2, maxOvers: 20, runRate: '9.00', legalBalls: 96 },
+    'India',
+    'Australia',
+  );
+  assert.equal(easy.teamAPct + easy.teamBPct, 100);
+  assert.ok(easy.battingPct > 80);
+
+  const hard = computeWinProbability(
+    { status: 'live', currentInnings: 2, battingTeam: 'Australia', bowlingTeam: 'India', runsNeeded: 48, ballsRemaining: 12, wickets: 8, maxOvers: 20, runRate: '6.00', legalBalls: 108 },
+    'India',
+    'Australia',
+  );
+  assert.equal(hard.teamAPct + hard.teamBPct, 100);
+  assert.ok(hard.battingPct < 15);
 });

@@ -86,4 +86,10 @@ export const api = {
     request(`/api/matches/${encodeURIComponent(id)}/ask`, { method: 'POST', body: { question }, token }),
   simulate: (id, payload, token) =>
     request(`/api/matches/${encodeURIComponent(id)}/simulate`, { method: 'POST', body: payload, token }),
+  sendReaction: (id, emoji, token) =>
+    request(`/api/matches/${encodeURIComponent(id)}/reactions`, { method: 'POST', body: { emoji }, token }),
+  getPoll: (id, token) =>
+    request(`/api/matches/${encodeURIComponent(id)}/poll`, { token }),
+  votePoll: (id, optionId, token) =>
+    request(`/api/matches/${encodeURIComponent(id)}/poll/vote`, { method: 'POST', body: { optionId }, token }),
 };

@@ -38,6 +38,73 @@ export function isValidBucket(bucket) {
   return BUCKETS.includes(bucket);
 }
 
+/**
+ * Deterministic, live-model Win Probability derived strictly from current scorecard state.
+ * Clamped to [2, 98] while match is live; snaps to 100/0 or 50/50 when completed.
+ */
+export function computeWinProbability(scorecard, teamA, teamB) {
+  const clamp = (n, min, max) => Math.max(min, Math.min(max, Math.round(n)));
+  const battingTeam = scorecard.battingTeam;
+  const bowlingTeam = scorecard.bowlingTeam;
+
+  let battingPct = 50;
+  if (scorecard.status === 'completed') {
+    if (!scorecard.resultText || /tied/i.test(scorecard.resultText)) {
+      battingPct = 50;
+    } else if (scorecard.resultText.startsWith(battingTeam)) {
+      battingPct = 100;
+    } else {
+      battingPct = 0;
+    }
+  } else if (scorecard.currentInnings === 1) {
+    const crr = Number(scorecard.runRate) || 8;
+    const wicketsInHand = 10 - scorecard.wickets;
+    const oversDone = scorecard.legalBalls / 6;
+    const weight = Math.min(1, oversDone / 8);
+    // T20 par benchmark: ~8.5 rpo with steady wicket preservation
+    const rateEdge = (crr - 8.2) * 3.8;
+    const expectedWktsLost = (oversDone / Math.max(1, scorecard.maxOvers)) * 6;
+    const wicketEdge = (expectedWktsLost - scorecard.wickets) * 4.5;
+    const raw = 50 + (rateEdge + wicketEdge) * (0.35 + 0.65 * weight) + (wicketsInHand - 10) * 0.2;
+    battingPct = clamp(raw, 8, 92);
+  } else {
+    // Second innings chase model: RRR vs par resources
+    const needed = scorecard.runsNeeded ?? 0;
+    const ballsLeft = scorecard.ballsRemaining ?? 0;
+    const wicketsInHand = 10 - scorecard.wickets;
+    if (needed <= 0) {
+      battingPct = 100;
+    } else if (ballsLeft <= 0 || wicketsInHand <= 0) {
+      battingPct = 0;
+    } else {
+      const rrr = (needed * 6) / ballsLeft;
+      const wicketFactor = wicketsInHand / 10;
+      // Comfortable chase around 7.5 rrr with plenty of wickets
+      const pressure = rrr - 7.8 - (wicketFactor - 0.5) * 4.2;
+      // Logistic curve
+      const prob = 1 / (1 + Math.exp(pressure * 0.58));
+      battingPct = clamp(prob * 100, 2, 98);
+    }
+  }
+
+  const bowlingPct = 100 - battingPct;
+  const teamAPct = battingTeam === teamA ? battingPct : bowlingPct;
+  const teamBPct = 100 - teamAPct;
+
+  return {
+    battingTeam,
+    bowlingTeam,
+    battingPct,
+    bowlingPct,
+    [teamA]: teamAPct,
+    [teamB]: teamBPct,
+    teamA,
+    teamB,
+    teamAPct,
+    teamBPct,
+  };
+}
+
 export const DEMO_ROSTER = {
   'India': {
     short: 'IND',
@@ -506,6 +573,7 @@ export function computeNextBattingState(matchRow, cycleBalls) {
         extras: inn1.extras,
         fours: inn1.fours,
         sixes: inn1.sixes,
+        dots: inn1.dots,
         powerplayRuns: inn1.powerplayRuns,
         powerplayWickets: inn1.powerplayWickets,
         batters: Object.values(inn1.batters).sort((a, b) => a.order - b.order),
@@ -525,6 +593,7 @@ export function computeNextBattingState(matchRow, cycleBalls) {
         extras: inn2.extras,
         fours: inn2.fours,
         sixes: inn2.sixes,
+        dots: inn2.dots,
         powerplayRuns: inn2.powerplayRuns,
         powerplayWickets: inn2.powerplayWickets,
         batters: Object.values(inn2.batters).sort((a, b) => a.order - b.order),
@@ -534,6 +603,8 @@ export function computeNextBattingState(matchRow, cycleBalls) {
       },
     },
   };
+
+  scorecard.winProbability = computeWinProbability(scorecard, matchRow.team_a, matchRow.team_b);
 
   return {
     scorecard,

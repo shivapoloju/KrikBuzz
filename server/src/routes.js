@@ -46,6 +46,42 @@ class SlidingWindowRateLimiter {
 export function createApiRouter({ db, auth, simulator, pubsub, wsHub }) {
   const router = express.Router();
   const chatLimiter = new SlidingWindowRateLimiter(5, 10_000);
+  const reactionLimiter = new SlidingWindowRateLimiter(12, 10_000);
+  const ALLOWED_REACTIONS = new Set(['🔥', '6️⃣', '💀', '👏', '😱', '🏏']);
+
+  function getPollPayload(matchRow, userId = null) {
+    const pollId = `match-winner-c${matchRow.current_cycle}`;
+    const options = [
+      { id: 'team_a', label: `${matchRow.team_a} wins` },
+      { id: 'team_b', label: `${matchRow.team_b} wins` },
+      { id: 'thriller', label: 'Last-over thriller' },
+    ];
+    const countsRows = db
+      .prepare('SELECT option_id, COUNT(*) AS cnt FROM poll_votes WHERE match_id = ? AND poll_id = ? GROUP BY option_id')
+      .all(matchRow.id, pollId);
+    const countsMap = new Map(countsRows.map((r) => [r.option_id, Number(r.cnt)]));
+    const totalVotes = Array.from(countsMap.values()).reduce((a, b) => a + b, 0);
+
+    let myVote = null;
+    if (userId) {
+      const myRow = db
+        .prepare('SELECT option_id FROM poll_votes WHERE match_id = ? AND poll_id = ? AND user_id = ?')
+        .get(matchRow.id, pollId, userId);
+      myVote = myRow?.option_id || null;
+    }
+
+    return {
+      pollId,
+      question: 'Who takes this match from here?',
+      totalVotes,
+      myVote,
+      options: options.map((o) => {
+        const votes = countsMap.get(o.id) || 0;
+        const pct = totalVotes > 0 ? Math.round((votes * 100) / totalVotes) : 0;
+        return { ...o, votes, pct };
+      }),
+    };
+  }
 
   // -------------------------------------------------------------------------
   // Health Check
@@ -466,6 +502,80 @@ export function createApiRouter({ db, auth, simulator, pubsub, wsHub }) {
       balls: simulatedBalls,
       scorecard: latestScorecard,
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // Live Fan Reactions (realtime burst broadcast)
+  // -------------------------------------------------------------------------
+  router.post('/matches/:id/reactions', auth.optionalAuth, async (req, res) => {
+    const matchRow = getMatchRow(db, req.params.id);
+    if (!matchRow) return res.status(404).json({ error: 'Match not found' });
+
+    const emoji = String(req.body?.emoji || '').trim();
+    if (!ALLOWED_REACTIONS.has(emoji)) {
+      return res.status(400).json({ error: 'Unsupported reaction emoji' });
+    }
+
+    const rateKey = `react:${req.user?.id || req.ip || 'anon'}`;
+    const rate = reactionLimiter.check(rateKey);
+    if (!rate.allowed) {
+      return res.status(429).json({ error: 'Slow down on reactions!' });
+    }
+
+    const reaction = {
+      id: crypto.randomUUID(),
+      emoji,
+      userName: req.user?.name || 'Fan',
+      ts: Date.now(),
+    };
+
+    await pubsub.publish(`match:${matchRow.id}`, {
+      type: 'reaction',
+      matchId: matchRow.id,
+      reaction,
+    });
+
+    return res.status(201).json({ reaction });
+  });
+
+  // -------------------------------------------------------------------------
+  // Live Match Poll (persistent, one vote per user per match cycle)
+  // -------------------------------------------------------------------------
+  router.get('/matches/:id/poll', auth.optionalAuth, (req, res) => {
+    const matchRow = getMatchRow(db, req.params.id);
+    if (!matchRow) return res.status(404).json({ error: 'Match not found' });
+    return res.json({ poll: getPollPayload(matchRow, req.user?.id || null) });
+  });
+
+  router.post('/matches/:id/poll/vote', auth.requireAuth, async (req, res) => {
+    const matchRow = getMatchRow(db, req.params.id);
+    if (!matchRow) return res.status(404).json({ error: 'Match not found' });
+
+    const optionId = String(req.body?.optionId || '').trim();
+    if (!['team_a', 'team_b', 'thriller'].includes(optionId)) {
+      return res.status(400).json({ error: 'optionId must be team_a, team_b, or thriller' });
+    }
+
+    const pollId = `match-winner-c${matchRow.current_cycle}`;
+    const existing = db
+      .prepare('SELECT id FROM poll_votes WHERE match_id = ? AND user_id = ? AND poll_id = ?')
+      .get(matchRow.id, req.user.id, pollId);
+    if (existing) {
+      return res.status(409).json({ error: 'You already voted in this poll' });
+    }
+
+    db.prepare(
+      'INSERT INTO poll_votes (match_id, user_id, poll_id, option_id, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).run(matchRow.id, req.user.id, pollId, optionId, Date.now());
+
+    const broadcastPoll = getPollPayload(matchRow, null);
+    await pubsub.publish(`match:${matchRow.id}`, {
+      type: 'poll',
+      matchId: matchRow.id,
+      poll: broadcastPoll,
+    });
+
+    return res.status(201).json({ poll: getPollPayload(matchRow, req.user.id) });
   });
 
   return router;

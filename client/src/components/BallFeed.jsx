@@ -1,5 +1,12 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Sparkles, Radio } from 'lucide-react';
+
+const FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'boundaries', label: '4s & 6s' },
+  { id: 'wickets', label: 'Wickets' },
+  { id: 'extras', label: 'Extras' },
+];
 
 function badgeStyle(ball) {
   if (ball.isWicket) return 'bg-red-500 text-white shadow-sm shadow-red-500/40';
@@ -11,6 +18,15 @@ function badgeStyle(ball) {
 }
 
 export default function BallFeed({ balls, replayedCount }) {
+  const [filter, setFilter] = useState('all');
+
+  const filteredBalls = useMemo(() => {
+    if (filter === 'boundaries') return balls.filter((b) => (b.batterRuns === 4 || b.batterRuns === 6) && !b.extraType);
+    if (filter === 'wickets') return balls.filter((b) => b.isWicket);
+    if (filter === 'extras') return balls.filter((b) => Boolean(b.extraType));
+    return balls;
+  }, [balls, filter]);
+
   if (!balls.length) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-10 text-center">
@@ -25,13 +41,40 @@ export default function BallFeed({ balls, replayedCount }) {
 
   return (
     <div className="space-y-2.5" aria-label="Ball-by-ball commentary feed" aria-live="polite">
+      {/* Key-moment filters */}
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        {FILTERS.map((f) => {
+          const active = filter === f.id;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setFilter(f.id)}
+              className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-semibold transition-colors ${
+                active
+                  ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                  : 'border-slate-800 bg-slate-900/60 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {f.label}
+            </button>
+          );
+        })}
+      </div>
+
       {replayedCount > 0 && (
         <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300 flex items-center justify-between">
           <span>Reconnected cleanly — caught up on {replayedCount} missed ball{replayedCount === 1 ? '' : 's'} in sequence.</span>
         </div>
       )}
 
-      {balls.map((ball, idx) => {
+      {filteredBalls.length === 0 ? (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
+          No deliveries match this filter yet.
+        </div>
+      ) : null}
+
+      {filteredBalls.map((ball, idx) => {
         const isLatest = idx === 0;
         const flashClass = isLatest
           ? ball.isWicket

@@ -15,6 +15,8 @@ export function useMatchSocket({
   onInningsSummary,
   onMatchCycle,
   onViewers,
+  onReaction,
+  onPoll,
 }) {
   const [status, setStatus] = useState('connecting'); // connecting | live | reconnecting | offline
   const [lastSeq, setLastSeq] = useState(0);
@@ -35,6 +37,8 @@ export function useMatchSocket({
     onInningsSummary,
     onMatchCycle,
     onViewers,
+    onReaction,
+    onPoll,
   };
 
   useEffect(() => {
@@ -125,6 +129,12 @@ export function useMatchSocket({
             break;
           case 'viewers':
             cb.onViewers?.(msg.count);
+            break;
+          case 'reaction':
+            if (msg.reaction) cb.onReaction?.(msg.reaction);
+            break;
+          case 'poll':
+            if (msg.poll) cb.onPoll?.(msg.poll);
             break;
           default:
             break;
