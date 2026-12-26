@@ -1,0 +1,48 @@
+# Demonstrates G1: Scaling the WebSocket hub across 2 instances using Redis pub/sub + Nginx
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  api-1:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: ["node", "--no-warnings", "server/src/index.js"]
+    environment:
+      PORT: "4000"
+      INSTANCE_ID: "api-1"
+      REDIS_URL: "redis://redis:6379"
+      AUTO_SIM: "true"
+      DB_PATH: "/app/server/data/krikbuzz.db"
+    depends_on:
+      - redis
+
+  api-2:
+    image: node:22-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+    command: ["node", "--no-warnings", "server/src/index.js"]
+    environment:
+      PORT: "4000"
+      INSTANCE_ID: "api-2"
+      REDIS_URL: "redis://redis:6379"
+      AUTO_SIM: "false"
+      SEED_DEMO: "false"
+      DB_PATH: "/app/server/data/krikbuzz.db"
+    depends_on:
+      - redis
+      - api-1
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "4000:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api-1
+      - api-2
