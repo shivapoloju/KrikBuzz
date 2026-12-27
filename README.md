@@ -1,6 +1,11 @@
 # Krikbuzz Live
 
+[![Live Demo](https://img.shields.io/badge/LIVE_DEMO-Launch_Krikbuzz_Live-10b981?style=for-the-badge&logo=railway&logoColor=white)](https://krikbuzz-live-production-f928c4e3.up.railway.app)
+[![Health Check](https://img.shields.io/badge/API_Health-%2Fapi%2Fhealth-0ea5e9?style=for-the-badge&logo=checkmarx&logoColor=white)](https://krikbuzz-live-production-f928c4e3.up.railway.app/api/health)
+
 A real-time, mobile-first cricket match centre with AI ball-by-ball commentary, live win probability, Manhattan & Worm charts, over predictions & leaderboard, rate-limited & moderated fan chat, crowd reactions, live polls, zero-hallucination match Q&A, and race-free WebSocket replay.
+
+> **Live App:** [krikbuzz-live-production-f928c4e3.up.railway.app](https://krikbuzz-live-production-f928c4e3.up.railway.app) · **WebSocket:** `wss://krikbuzz-live-production-f928c4e3.up.railway.app/ws?matchId=demo&since=0`
 
 ---
 
