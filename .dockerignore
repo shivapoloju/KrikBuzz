@@ -1,0 +1,14 @@
+node_modules
+server/node_modules
+client/node_modules
+client/dist
+server/data
+.git
+.env
+tests
+README.md
+docker-compose.yml
+nginx.conf
+*.db
+*.db-wal
+*.db-shm

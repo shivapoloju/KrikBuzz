@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: AUTO_SIM
+        value: "true"
+      - key: SEED_DEMO
+        value: "true"
+      - key: SIM_INTERVAL_MS
+        value: "2500"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DB_PATH
+        value: /app/server/data/krikbuzz.db
